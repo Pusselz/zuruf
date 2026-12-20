@@ -1,0 +1,10 @@
+# Windows x64, Python 3.10–3.12 (audioop required).
+aiohttp>=3.9,<4
+comtypes>=1.1.14,<2
+numpy>=1.26,<2
+opencv-python-headless>=4.8,<4.12
+Pillow>=11,<13
+psutil>=6,<8
+PySide6>=6.9,<7
+pywin32>=306
+sounddevice>=0.5,<1

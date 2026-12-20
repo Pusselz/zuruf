@@ -1,0 +1,11 @@
+module CZurufNative {
+    header "zuruf_native.h"
+    link "ZurufNative"
+    export *
+}
+
+module CWinSQLite [system] {
+    header "sqlite_shim.h"
+    link "winsqlite3"
+    export *
+}
