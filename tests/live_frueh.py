@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import live_speech as ls  # noqa: E402  (Testordner für Logs/Einstellungen, FakeWS, tiny_jpeg)
 
 os.environ["ZURUF_SPRACHE"] = "neu"
+os.environ["ZURUF_WEICHE"] = os.environ["ZURUF_CACHE_WARM"] = "0"
 desktop, listen, guard = ls.desktop, ls.listen, ls.guard
 import frueh  # noqa: E402
 
@@ -40,6 +41,11 @@ frueh.REIFE_MAX, frueh.HOER_AB, frueh.HOER_MAX = .15, .04, .6     # echt 1,5 / 0
 FAKE_EXE = r'''import json, os, queue, sys, threading, time
 sys.stdin.reconfigure(encoding="utf-8")
 sys.stdout.reconfigure(encoding="utf-8")
+print("READY", flush=True)
+args = sys.stdin.readline()
+if not args:
+    sys.exit(0)
+sys.argv[1:] = json.loads(args)
 log = open(os.environ["FAKE_LOG"], "a", encoding="utf-8")
 def note(**d):
     log.write(json.dumps({"at": time.monotonic(), **d}) + "\n"); log.flush()
@@ -188,6 +194,37 @@ class Neu(desktop.Engine):
         self.fake_env = {"FAKE_LOG": str(self.fake_log), "FAKE_IMG": ls.tiny_jpeg(), "FAKE_CMD_MS": str(cmd_ms),
                          "FAKE_ADMIN": "1" if admin else "0"}
         self.extra_args = ["--dry-input"]
+        # Der Python-Kaltstart kann länger dauern als STUMM (600 ms). Nur den
+        # Interpreter vorladen; Auftrag und erstes Bild warten weiter auf spawn().
+        self.bereit = self.sync(self.fake_start(), 20) if exe and type(self).spawn is Neu.spawn else None
+
+    async def fake_start(self):
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-ISB", str(_dir / "fake_exe.py"), env={**os.environ, **self.fake_env},
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            creationflags=0x08000000)
+        try:
+            if (await asyncio.wait_for(proc.stdout.readline(), 15)).strip() != b"READY":
+                raise RuntimeError("Testprozess nicht bereit")
+            return proc
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+            await proc.wait()
+            raise
+
+    def close(self):
+        if self.bereit is not None:
+            async def beenden():
+                self.bereit.stdin.close()
+                await self.bereit.stdin.wait_closed()
+                await self.bereit.wait()
+            self.sync(beenden())
+            self.bereit = None
+        super().close()
+        self.thread.join(3)
+        if not self.thread.is_alive():
+            self.loop.close()
 
     async def socket(self):                 # nie eine echte Verbindung
         return None
@@ -201,10 +238,9 @@ class Neu(desktop.Engine):
     async def spawn(self, args, env):
         assert "--dry-input" in args
         self.spawns.append(list(args))
-        return await asyncio.create_subprocess_exec(
-            sys.executable, "-B", str(_dir / "fake_exe.py"), *args[1:], env={**os.environ, **self.fake_env},
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            creationflags=0x08000000)
+        proc, self.bereit = self.bereit or await self.fake_start(), None
+        proc.stdin.write((json.dumps(args[1:]) + "\n").encode())
+        return proc
 
     async def call(self, items):
         self.calls.append(json.dumps(items, ensure_ascii=False))
@@ -1553,9 +1589,9 @@ def part_schritt1():
     r = []
 
     def fertig(e, n=1, t=8.0):
-        """Erst wenn der n-te Auftrag gestartet ist, auf sein Ende warten."""
-        wait_for(lambda: len(e.tasks) >= n, 3)
-        return e.idle(t)
+        """busy endet vor der Antwort. Erst nach deren Übergabe den Test auswerten."""
+        return wait_for(lambda: len(e.tasks) >= n, 3) and wait_for(
+            lambda: not e.busy and len(e.kinds("agent")) >= n, t)
     # --- 1. Erstes Bild: als Antwort auf einen screenshot-Aufruf (so erwartet es das computer-Werkzeug)
     bad = [t for t in ["Öffne Paint", "Kannst du vielleicht mal Outlook", "Schreib in den Editor", "den Explorer aufmachen"]
            if not frueh.reif(t)] + \
